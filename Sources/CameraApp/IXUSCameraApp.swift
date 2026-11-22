@@ -96,8 +96,8 @@ struct CameraView: View {
                             }
                         }
                         Spacer()
+                        Button("Показать сохранённые") { model.openSaveFolder() }
                     }
-                    Button("Показать сохранённые") { model.openSaveFolder() }
                 }
                 ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
