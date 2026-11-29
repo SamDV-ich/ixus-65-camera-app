@@ -1,5 +1,7 @@
 import AppKit
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor final class CameraModel: ObservableObject {
     @Published var state: CameraState?
@@ -642,6 +644,58 @@ import SwiftUI
             }
         }
     }
+    func exportLiveFrame(to output: URL, quality: CameraCommand.PreviewQuality) async throws -> [String: Any] {
+        guard !ending, !busy, !cameraMenuActive else {
+            throw ControlError("busy", "Finish the current camera operation or close the camera menu.")
+        }
+        guard live, state?.record == true else {
+            throw ControlError("preview_unavailable", "Connect the camera and start Live View in the app.")
+        }
+        let frameFile = FileManager.default.temporaryDirectory.appendingPathComponent("camera-preview-\(UUID().uuidString).ppm")
+        let current = generation
+        operationRevision += 1
+        busy = true
+        defer {
+            busy = false
+            try? FileManager.default.removeItem(at: frameFile)
+            try? FileManager.default.removeItem(at: frameFile.appendingPathExtension("rgba"))
+        }
+
+        let reply: CameraReply
+        do {
+            reply = try await service.execute("frame", value: quality.viewportDecoding, output: frameFile)
+        } catch {
+            if current == generation {
+                stopLive()
+                connectionFailed(error, quietly: true)
+            }
+            throw ControlError("preview_unavailable", "Could not read a fresh Live View frame. \(error.localizedDescription)")
+        }
+        let receivedAt = Date()
+        guard current == generation, live, state?.record == true, reply.file == frameFile.path,
+              let data = try? Data(contentsOf: frameFile), let image = try? Self.decodePPMImage(data) else {
+            throw ControlError("preview_unavailable", "The camera did not provide a valid fresh Live View frame.")
+        }
+
+        let jpeg = NSMutableData()
+        guard let encoder = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw ControlError("preview_output_failed", "Could not create a JPEG encoder.")
+        }
+        CGImageDestinationAddImage(encoder, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(encoder) else {
+            throw ControlError("preview_output_failed", "Could not encode the Live View frame as JPEG.")
+        }
+        do {
+            try (jpeg as Data).write(to: output, options: .atomic)
+        } catch {
+            throw ControlError("preview_output_failed", error.localizedDescription)
+        }
+        let timestamp = ISO8601DateFormatter()
+        timestamp.formatOptions.insert(.withFractionalSeconds)
+        return ["path": output.path, "width": image.width, "height": image.height,
+                "receivedAt": timestamp.string(from: receivedAt)]
+    }
+
     private func beginLive() {
         guard !ending, !busy, state != nil else { return }
         stopLive(); live = true; previewLabel = "Live View • ожидание кадра"
@@ -723,6 +777,11 @@ import SwiftUI
     }
     // CHDKPTP produces a P6 RGB image. Display it at the camera LCD's 4:3 aspect.
     static func decodePPM(_ data: Data) throws -> NSImage {
+        let cg = try decodePPMImage(data)
+        return NSImage(cgImage: cg, size: NSSize(width: cg.height * 4 / 3, height: cg.height))
+    }
+
+    private static func decodePPMImage(_ data: Data) throws -> CGImage {
         let bytes = [UInt8](data); var index = 0
         func token() -> String {
             while index < bytes.count && [9,10,13,32].contains(bytes[index]) { index += 1 }
@@ -735,6 +794,6 @@ import SwiftUI
         guard bytes.count - index == width * height * 3,
             let provider = CGDataProvider(data: Data(bytes[index...]) as CFData),
             let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: width * 3, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { throw CameraFailure(message: "Не удалось декодировать Live View") }
-        return NSImage(cgImage: cg, size: NSSize(width: height * 4 / 3, height: height))
+        return cg
     }
 }

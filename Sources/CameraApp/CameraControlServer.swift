@@ -174,6 +174,8 @@ final class CameraControlListener {
                 throw ControlError("setting_not_confirmed", model.error ?? "The camera did not report the requested value.")
             }
             return ["setting": key, "value": value]
+        case .preview(let output, let quality):
+            return try await model.exportLiveFrame(to: URL(fileURLWithPath: output), quality: quality)
         case .capture:
             guard model.state != nil else { throw ControlError("camera_not_connected", "Connect the camera first.") }
             let outcome: Result<CameraCaptureOutcome, ControlError> = await withCheckedContinuation { continuation in

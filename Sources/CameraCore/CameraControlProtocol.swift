@@ -3,6 +3,13 @@ import Foundation
 
 enum CameraCommand {
     case status, connect, disconnect, profiles, profile(String), capture, setting(String, String)
+    case preview(output: String, quality: PreviewQuality)
+
+    enum PreviewQuality: String {
+        case light, full
+
+        var viewportDecoding: Int { self == .full ? 1 : 0 }
+    }
 
     static let help = """
     Usage: cameractl <command> [arguments] [--json]
@@ -13,11 +20,16 @@ enum CameraCommand {
       profile list                List profile names and IDs
       profile apply <name|id>      Apply a profile, or queue its camera settings
       set <setting> <value>       Set a supported shooting parameter
+      preview --output <absolute-path> [--quality light|full]
+                                  Save one freshly read Live View frame as JPEG
       capture                     Take one photo and wait for saving to finish
       -h, --help                  Show this help
 
     Set accepts mode (name or ID), iso, wb, ev, metering, zoom, flash,
     focusrange, and focus (distance in mm). Use status to discover valid values.
+    Preview requires active Live View and does not fire the shutter.
+    Full (default) keeps every decoded viewport sample. Light keeps every other
+    horizontal sample. Both use the same JPEG compression and USB viewport read.
     Commands return JSON. The camera application must be running.
     """
 
@@ -34,6 +46,24 @@ enum CameraCommand {
         case "set" where args.count == 3 &&
             ["mode", "iso", "wb", "ev", "metering", "zoom", "flash", "focusrange", "focus"].contains(args[1]):
             self = .setting(args[1], args[2])
+        case "preview":
+            var output: String?
+            var quality: PreviewQuality?
+            let usage = ControlError("usage", "Use cameractl preview --output <absolute-path> [--quality light|full].")
+            var options = args.dropFirst().makeIterator()
+            while let option = options.next() {
+                guard let value = options.next() else { throw usage }
+                switch option {
+                case "--output" where output == nil && value.hasPrefix("/") && !value.utf8.contains(0):
+                    output = value
+                case "--quality" where quality == nil:
+                    guard let parsed = PreviewQuality(rawValue: value) else { throw usage }
+                    quality = parsed
+                default: throw usage
+                }
+            }
+            guard let output = output else { throw usage }
+            self = .preview(output: output, quality: quality ?? .full)
         case "capture" where args.count == 1: self = .capture
         default: throw ControlError("usage", "Invalid command. Run cameractl -h.")
         }
