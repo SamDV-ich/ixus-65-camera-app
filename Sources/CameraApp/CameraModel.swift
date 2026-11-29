@@ -24,9 +24,28 @@ import SwiftUI
     @Published var message = "Ищу камеру с CHDK по USB…"
     @Published var error: String?
     @Published var saving: SaveSettings {
-        didSet { if let data = try? JSONEncoder().encode(saving) { preferences.set(data, forKey: "saveSettings") } }
+        didSet {
+            if let data = try? JSONEncoder().encode(saving) { preferences.set(data, forKey: "saveSettings") }
+            rememberSettings()
+        }
     }
-    @Published var folder: URL
+    @Published var folder: URL {
+        didSet {
+            preferences.set(folder.path, forKey: "photoFolder")
+            rememberSettings()
+        }
+    }
+    @Published private(set) var profiles = SettingsProfiles() {
+        didSet {
+            if let data = try? JSONEncoder().encode(profiles) { preferences.set(data, forKey: "settingsProfiles") }
+        }
+    }
+    @Published private(set) var profileNotice: String?
+    private var startupShooting: ShootingSettings?
+    private var restoringSettings = false
+    private var lastObservedShooting: ShootingSettings?
+    private var manualFocus: Int?
+    private var manualFocusReadback: Int?
     @Published var flash = 0
     @Published var availableModes: [CaptureMode] = []
     @Published var mode = 1
@@ -88,6 +107,7 @@ import SwiftUI
     func connectionFailed(_ error: Error, quietly: Bool = false) {
         let text = error.localizedDescription
         nextSearchAt = Date().addingTimeInterval(reconnectInterval)
+        manualFocus = nil; manualFocusReadback = nil
         state = nil; focusProblem = nil; focusRange = nil; availableModes = []; liveSupported = false; displaySupported = false; keepBacklightOff = false
         connectionKind = text.contains("IXUS_BUSY:") ? "occupied" : (text.contains("IXUS_ABSENT:") ? "absent" : "unavailable")
         connection = connectionKind == "occupied" ? "Камера занята" : (connectionKind == "absent" ? "Камера не найдена" : "Камера недоступна")
@@ -105,21 +125,25 @@ import SwiftUI
         guard !busy, !ending else { return }
         liveEnabled = enabled
         preferences.set(enabled, forKey: "liveEnabled")
+        rememberSettings()
         if cameraMenuActive { return }
         if enabled { startLive() } else { stopLive() }
     }
     func setPreviewDetailed(_ enabled: Bool) {
         previewDetailed = enabled
         preferences.set(enabled, forKey: "previewDetailed")
+        rememberSettings()
     }
     func setPreviewFPS(_ value: Int) {
         guard [0, 5, 10, 15].contains(value) else { return }
         previewFPS = value
         preferences.set(value, forKey: "previewFPS")
+        rememberSettings()
     }
     func setPreviewNativeSize(_ enabled: Bool) {
         previewNativeSize = enabled
         preferences.set(enabled, forKey: "previewNativeSize")
+        rememberSettings()
     }
     static func previewWait(fps: Int, elapsed: TimeInterval) -> UInt64 {
         guard fps > 0 else { return 0 }
@@ -129,6 +153,7 @@ import SwiftUI
         guard !busy, !ending else { return }
         backlightOffEnabled = enabled
         preferences.set(enabled, forKey: "backlightOffEnabled")
+        rememberSettings()
         if state != nil && displaySupported { perform("display", value: enabled ? 0 : 1) }
     }
     init(service: (any CameraService)? = nil, preferences: UserDefaults = .standard, reconnectInterval: TimeInterval = 3) {
@@ -143,7 +168,15 @@ import SwiftUI
         self.service = service ?? CHDKCameraService(resources: Bundle.main.resourceURL!)
         saving = preferences.data(forKey: "saveSettings").flatMap { try? JSONDecoder().decode(SaveSettings.self, from: $0) } ?? SaveSettings()
         let saved = preferences.string(forKey: "photoFolder")
-        folder = saved.map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures")
+        folder = saved.map { URL(fileURLWithPath: $0) } ?? LocalCameraSettings.pictures
+        if let data = preferences.data(forKey: "settingsProfiles"),
+           let stored = try? JSONDecoder().decode(SettingsProfiles.self, from: data) {
+            profiles = stored
+        }
+        if let startup = profiles.startup {
+            startupShooting = startup.shooting
+            applyLocalSettings(startup.local)
+        }
     }
     func note(_ text: String) {
         message = text
@@ -191,6 +224,16 @@ import SwiftUI
         if let supported = reply.live { liveSupported = supported }
         if let supported = reply.displaySupported { displaySupported = supported }
         if let keepOff = reply.keepBacklightOff { keepBacklightOff = keepOff }
+        if let current = reply.state {
+            if current.record && (current.aflock != 1 || current.focus != manualFocusReadback) {
+                manualFocus = nil
+                manualFocusReadback = nil
+            }
+            if let settings = currentShooting, !restoringSettings, lastObservedShooting != settings {
+                lastObservedShooting = settings
+                rememberSettings()
+            }
+        }
     }
     func perform(_ action: String, value: Int? = nil, quietly: Bool = false) {
         guard !ending, !busy else { return }
@@ -204,9 +247,18 @@ import SwiftUI
             var succeeded = false
             defer { busy = false; if succeeded && resumeLive && generation == resumeGeneration { beginLive() } }
             do {
+                let connecting = !wasConnected && action == "status"
+                let requested = connecting ? (profiles.pending ?? startupShooting ?? (profiles.restoreLatest ? profiles.latest?.shooting : nil)) : nil
+                let isReset = requested != nil && profiles.pendingReset == true
+                if requested != nil { restoringSettings = true }
+                defer { if requested != nil { restoringSettings = false } }
                 let reply = try await service.execute(action, value: value, output: nil)
+                recordManualFocus(action, value: value, reply: reply)
                 update(reply)
-                if !wasConnected && action == "status" {
+                if connecting {
+                    if let requested = requested {
+                        try await restoreShooting(requested, resetting: isReset)
+                    }
                     error = nil
                     // Enter record mode before applying the backlight preference:
                     // Canon may wake the lamp when Live View changes modes.
@@ -218,12 +270,20 @@ import SwiftUI
                         update(try await service.execute("screen", value: 1, output: nil))
                         resumeLive = true
                     }
-                    if backlightOffEnabled && displaySupported {
-                        update(try await service.execute("display", value: 0, output: nil))
+                    if displaySupported && (backlightOffEnabled || requested != nil) {
+                        update(try await service.execute("display", value: backlightOffEnabled ? 0 : 1, output: nil))
                     }
                 }
                 if action == "screen" { resumeLive = value == 1 || liveEnabled }
                 succeeded = true
+                if requested != nil {
+                    profiles.pending = nil
+                    profiles.pendingReset = nil
+                    startupShooting = nil
+                    restoringSettings = false
+                    lastObservedShooting = currentShooting
+                    if !isReset { rememberSettings() }
+                }
                 if quietly && !wasConnected { note("Камера подключена. Готова к работе.") }
                 if action == "display" {
                     note(keepBacklightOff ? "Подсветка будет оставаться выключенной; приложение повторяет команду автоматически." : "Удержание подсветки выключенной отключено; команда включения отправлена.")
@@ -240,12 +300,201 @@ import SwiftUI
             } catch { connectionFailed(error, quietly: quietly) }
         }
     }
+
+    private var localSettings: LocalCameraSettings {
+        LocalCameraSettings(saving: saving, folder: folder.path, live: liveEnabled,
+                            backlightOff: backlightOffEnabled, detailed: previewDetailed,
+                            fps: previewFPS, nativeSize: previewNativeSize)
+    }
+    private var currentShooting: ShootingSettings? {
+        ShootingSettings(state: state, manualFocus: manualFocus)
+    }
+    private func rememberSettings() {
+        guard !restoringSettings else { return }
+        let snapshot = CameraSettingsSnapshot(local: localSettings,
+            shooting: profiles.pending ?? startupShooting ?? currentShooting ?? profiles.latest?.shooting)
+        if snapshot != profiles.latest { profiles.latest = snapshot }
+    }
+    private func applyLocalSettings(_ settings: LocalCameraSettings) {
+        let wasRestoring = restoringSettings
+        restoringSettings = true
+        defer { restoringSettings = wasRestoring }
+        var output = settings.saving
+        output.counter = saving.counter
+        saving = output
+        folder = URL(fileURLWithPath: settings.folder, isDirectory: true)
+        liveEnabled = settings.live
+        backlightOffEnabled = settings.backlightOff
+        setPreviewDetailed(settings.detailed)
+        setPreviewFPS(settings.fps)
+        setPreviewNativeSize(settings.nativeSize)
+        preferences.set(liveEnabled, forKey: "liveEnabled")
+        preferences.set(backlightOffEnabled, forKey: "backlightOffEnabled")
+    }
+
+    var canSaveProfile: Bool { !busy && currentShooting != nil }
+    var matchingProfile: CameraSettingsProfile? {
+        guard let shooting = currentShooting, !restoringSettings, profiles.pending == nil else { return nil }
+        let snapshot = CameraSettingsSnapshot(local: localSettings, shooting: shooting)
+        let matches = profiles.profiles.filter { $0.settings == snapshot }
+        return matches.first { $0.id == profiles.lastUsed } ?? matches.first
+    }
+    func setUseLastProfile(_ enabled: Bool) { profiles.useLastProfile = enabled }
+    func setRestoreLatest(_ enabled: Bool) {
+        profiles.restoreLatest = enabled
+        if enabled, currentShooting != nil { rememberSettings() }
+    }
+    func saveProfile(name: String, replacing id: UUID? = nil) {
+        guard canSaveProfile, let shooting = currentShooting else { return }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        guard !profiles.profiles.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+            profileNotice = "Профиль с таким именем уже есть."
+            return
+        }
+        let snapshot = CameraSettingsSnapshot(local: localSettings, shooting: shooting)
+        do { try snapshot.local.saving.validate() }
+        catch { profileNotice = error.localizedDescription; return }
+        if let id = id {
+            guard let index = profiles.profiles.firstIndex(where: { $0.id == id }) else { return }
+            profiles.profiles[index].settings = snapshot
+            profiles.profiles[index].name = name
+        } else {
+            profiles.profiles.append(CameraSettingsProfile(name: name, settings: snapshot))
+        }
+        profileNotice = nil
+    }
+    func deleteProfile(_ id: UUID) {
+        profiles.profiles.removeAll { $0.id == id }
+        if profiles.lastUsed == id { profiles.lastUsed = nil }
+    }
+    func applyProfile(_ id: UUID) {
+        guard !busy, !ending, let profile = profiles.profiles.first(where: { $0.id == id }),
+              let shooting = profile.settings.shooting else { return }
+        profiles.lastUsed = id
+        applyLocalSettings(profile.settings.local)
+        queueShooting(shooting, resetting: false)
+    }
+    func resetSettings() {
+        guard !busy, !ending else { return }
+        profiles.useLastProfile = false
+        profiles.restoreLatest = false
+        profiles.latest = nil
+        applyLocalSettings(.defaults)
+        queueShooting(.defaults, resetting: true)
+    }
+
+    private func queueShooting(_ requested: ShootingSettings, resetting: Bool) {
+        startupShooting = nil
+        profiles.pending = requested
+        profiles.pendingReset = resetting
+        profileNotice = nil
+        if !resetting { rememberSettings() }
+        guard state != nil else {
+            profileNotice = "Параметры съёмки будут применены при подключении камеры."
+            return
+        }
+        operationRevision += 1
+        stopLive()
+        restoringSettings = true
+        busy = true
+        Task {
+            var resumeLive = false
+            defer {
+                restoringSettings = false
+                busy = false
+                if resumeLive { beginLive() }
+            }
+            do {
+                try await restoreShooting(requested, resetting: resetting)
+                if displaySupported {
+                    update(try await service.execute("display", value: backlightOffEnabled ? 0 : 1, output: nil))
+                }
+                profiles.pending = nil
+                profiles.pendingReset = nil
+                restoringSettings = false
+                lastObservedShooting = currentShooting
+                if !resetting { rememberSettings() }
+                resumeLive = liveEnabled && liveSupported
+            } catch {
+                profileNotice = "Параметры съёмки ожидают подключения камеры."
+                connectionFailed(error)
+            }
+        }
+    }
+
+    private func recordManualFocus(_ action: String, value: Int?, reply: CameraReply) {
+        guard let state = reply.state else { return }
+        if action == "focus", state.aflock == 1, state.focus > 0 {
+            manualFocus = value
+            manualFocusReadback = state.focus
+        } else if action == "focusnow" || action == "autofocus" {
+            manualFocus = nil
+            manualFocusReadback = nil
+        }
+    }
+
+    private func restoreShooting(_ requested: ShootingSettings, resetting: Bool) async throws {
+        profileNotice = nil
+        if state?.record != true { update(try await service.execute("record", value: nil, output: nil)) }
+        var failed: [String] = []
+        if resetting, state?.aflock == 1 {
+            if !(try await restoreControl("autofocus", value: nil)) { failed.append("focuslock") }
+        }
+        if state?.modeName != requested.mode,
+           let mode = availableModes.first(where: { $0.name == requested.mode }) {
+            _ = try await restoreControl("mode", value: mode.id)
+        }
+        if state?.modeName != requested.mode {
+            profileNotice = "Не удалось применить: режим съёмки. Остальные параметры не изменены."
+            return
+        }
+        for action in ShootingSettings.controls {
+            guard let value = requested.values[action] else { continue }
+            let replaceManualLock = action == "focuslock" && value == 1
+                && requested.values["focus"] == nil && manualFocus != nil
+            guard currentShooting?.values[action] != value || replaceManualLock else { continue }
+            let allowed = action == "focus" ? options(action).contains(1) && (100...10000).contains(value)
+                                            : options(action).contains(value)
+            guard allowed else { continue }
+            if action == "focuslock", requested.values["focus"] != nil { continue }
+            let command = action == "focuslock" && value == 1 ? "focusnow" : action
+            _ = try await restoreControl(command, value: value)
+            if state?.modeName != requested.mode { break }
+        }
+        if requested.values["focus"] == nil, manualFocus != nil { failed.append("focus") }
+        for action in ShootingSettings.controls where requested.values[action] != nil {
+            if currentShooting?.values[action] != requested.values[action], !failed.contains(action) {
+                failed.append(action)
+            }
+        }
+        if state?.modeName != requested.mode { failed.insert("mode", at: 0) }
+        if !failed.isEmpty {
+            profileNotice = "Не удалось применить: " + failed.map(ShootingSettings.title).joined(separator: ", ") + "."
+        }
+    }
+    private func restoreControl(_ action: String, value: Int?) async throws -> Bool {
+        do {
+            let reply = try await service.execute(action, value: value, output: nil)
+            recordManualFocus(action, value: value, reply: reply)
+            update(reply)
+            return reply.state != nil
+        } catch {
+            // A rejected command can close the Lua USB session. Refresh once before
+            // using another control so the interface reports confirmed camera values.
+            let reply = try await service.execute("status", value: nil, output: nil)
+            guard reply.state != nil else { throw error }
+            update(reply)
+            return false
+        }
+    }
+
     func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.prompt = "Сохранять сюда"
         if panel.runModal() == .OK, let url = panel.url {
-            folder = url; preferences.set(url.path, forKey: "photoFolder")
+            folder = url
         }
     }
     func setSaveDestination(_ value: Int) {
@@ -434,6 +683,7 @@ import SwiftUI
             defer { busy = false }
             do {
                 _ = try await service.execute("disconnect", value: nil, output: nil)
+                manualFocus = nil; manualFocusReadback = nil
                 state = nil; availableModes = []; focusProblem = nil; focusRange = nil
                 liveSupported = false; displaySupported = false; keepBacklightOff = false
                 cameraMenuActive = false

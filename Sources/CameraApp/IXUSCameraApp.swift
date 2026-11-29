@@ -52,6 +52,11 @@ struct CameraView: View {
                 Image(systemName: "camera.fill").font(.title).foregroundColor(.accentColor)
                 VStack(alignment: .leading) {
                     Text("Canon IXUS 65").font(.title2.bold())
+                    if let profile = model.matchingProfile {
+                        Label(profile.name, systemImage: "slider.horizontal.3")
+                            .font(.callout).foregroundColor(.secondary)
+                            .accessibilityLabel("Профиль: " + profile.name)
+                    }
                     HStack {
                         Circle().fill(model.state != nil ? Color.green : (model.connectionKind == "occupied" ? Color.orange : Color.gray)).frame(width: 8, height: 8)
                         Text(model.connection).foregroundColor(.secondary)
@@ -181,6 +186,10 @@ struct CameraView: View {
                     Spacer()
                 }
                 }.frame(width: 310).disabled(model.busy || model.state == nil)
+            }
+            if let notice = model.profileNotice {
+                Text(notice).font(.callout).foregroundColor(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Text(model.message).font(.callout).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
         }.padding(22).frame(minWidth: 900, minHeight: 650)
@@ -364,6 +373,7 @@ struct CameraSettingsView: View {
     @ObservedObject var model: CameraModel
     var body: some View {
         TabView {
+            ProfilesSettingsView(model: model).tabItem { Label("Профили", systemImage: "slider.horizontal.3") }
             SaveSettingsView(model: model).tabItem { Label("Сохранение снимков", systemImage: "folder") }
             PreviewSettingsView(model: model).tabItem { Label("Предпросмотр", systemImage: "viewfinder") }
         }.padding(12).frame(width: 640, height: 680)
@@ -509,5 +519,89 @@ struct CameraJournalView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled).padding()
         }.frame(minWidth: 480, minHeight: 240)
+    }
+}
+
+struct ProfilesSettingsView: View {
+    @ObservedObject var model: CameraModel
+    @State private var selection: UUID?
+    @State private var name = ""
+    @State private var namingProfile = false
+    @State private var deletingProfile = false
+    @State private var resetting = false
+
+    private var selectedProfile: CameraSettingsProfile? {
+        model.profiles.profiles.first { $0.id == selection }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            GroupBox("Сохранённые профили") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.profiles.profiles.isEmpty {
+                        Text("Нет сохранённых профилей").foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                    } else {
+                        List(model.profiles.profiles, selection: $selection) { profile in
+                            HStack {
+                                Text(profile.name)
+                                Spacer()
+                                if model.matchingProfile?.id == profile.id {
+                                    Label("Совпадает", systemImage: "checkmark").foregroundColor(.secondary)
+                                }
+                            }.tag(profile.id)
+                        }.frame(minHeight: 120, maxHeight: 280)
+                    }
+                    HStack {
+                        Button("Сохранить новый…") { name = ""; namingProfile = true }
+                            .disabled(!model.canSaveProfile)
+                        Button("Применить") {
+                            if let profile = selectedProfile { model.applyProfile(profile.id) }
+                        }.disabled(selectedProfile == nil || model.busy)
+                        Button("Обновить") {
+                            if let profile = selectedProfile { model.saveProfile(name: profile.name, replacing: profile.id) }
+                        }.disabled(selectedProfile == nil || !model.canSaveProfile)
+                        Spacer()
+                        Button("Удалить…") { deletingProfile = true }
+                            .disabled(selectedProfile == nil || model.busy)
+                    }
+                    if !model.busy && !model.canSaveProfile {
+                        Text("Для сохранения профиля переведите подключённую камеру в режим съёмки.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }.padding(6)
+            }
+            GroupBox("Восстановление") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Использовать последний профиль при запуске", isOn: Binding(
+                        get: { model.profiles.useLastProfile }, set: model.setUseLastProfile))
+                    Toggle("Восстанавливать последние настройки", isOn: Binding(
+                        get: { model.profiles.restoreLatest }, set: model.setRestoreLatest))
+                    Text("Если включены обе галочки, последние настройки имеют приоритет.")
+                        .font(.caption).foregroundColor(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6).disabled(model.busy)
+            }
+            if let notice = model.profileNotice { Text(notice).font(.callout).foregroundColor(.orange) }
+            Button("Восстановить настройки по умолчанию…") { resetting = true }.disabled(model.busy)
+            Spacer()
+        }.padding(16)
+        .alert("Новый профиль", isPresented: $namingProfile) {
+            TextField("Имя профиля", text: $name)
+            Button("Отмена", role: .cancel) {}
+            Button("Сохранить") { model.saveProfile(name: name) }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .alert("Удалить профиль «" + (selectedProfile?.name ?? "") + "»?", isPresented: $deletingProfile) {
+            Button("Отмена", role: .cancel) {}
+            Button("Удалить", role: .destructive) {
+                if let profile = selectedProfile { model.deleteProfile(profile.id) }
+                selection = nil
+            }
+        }
+        .alert("Восстановить настройки по умолчанию?", isPresented: $resetting) {
+            Button("Отмена", role: .cancel) {}
+            Button("Сбросить") { model.resetSettings() }
+        } message: {
+            Text("Текущие настройки и восстановление при запуске будут сброшены. Именные профили и фотографии сохранятся.")
+        }
     }
 }

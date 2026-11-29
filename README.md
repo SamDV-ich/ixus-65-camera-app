@@ -36,6 +36,8 @@ Default output: `../builds/ixus-capture/IXUS Camera.app`. The application bundle
 
 The connection button releases the camera session when connected. After a manual disconnect, automatic search stays paused until Connect is pressed; unexpected connection losses still trigger automatic recovery. The application menu opens the event journal in a separate window. The saved-photos button is always visible at the right edge below the preview, on the same row as the Live View status and opens the configured save folder, including before the first shot. Save destinations are selected in Settings.
 
+The Profiles tab in Settings saves, applies, updates, and deletes named sets of shooting, saving, and preview settings. The main window names a profile when the confirmed settings match it. The two startup switches are independent. When both are on, the last settings take priority, with the last applied profile used if no recent settings exist. Recent shooting settings can also be restored after a reconnect. Reset clears the startup switches and recent settings, restores the app defaults and supported Auto mode settings, and leaves saved profiles and photographs in place. If the camera is offline, requested shooting changes wait for a connection. Canon menu items without a supported readback and control are outside profile restoration.
+
 Saving settings independently select JPEG, CHDK RAW or DNG, and local PNG/TIFF outputs for Mac, with separate camera retention rules. Destinations, naming and date folders are described in [Saving photographs](docs/SAVING.md). Selective download and retention are simulator-tested; no new physical camera or deletion test was performed for these routes.
 
 ## License

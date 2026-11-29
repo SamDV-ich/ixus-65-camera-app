@@ -13,6 +13,8 @@ env LUA_PATH="Resources/?.lua;;" "$LUA_BIN" Tests/CaptureTransactionRegression.l
 "$TEST_DIR/reconnect"
 "$TEST_DIR/preferences"
 "$TEST_DIR/regression"
+swiftc -parse-as-library -target x86_64-apple-macosx13.0 -module-cache-path /private/tmp/ixus65-swift-cache Sources/CameraCore/*.swift Sources/CameraApp/CameraModel.swift Tests/ProfilesRegression.swift -o "$TEST_DIR/profiles"
+"$TEST_DIR/profiles"
 swiftc -parse-as-library -target x86_64-apple-macosx13.0 -module-cache-path /private/tmp/ixus65-swift-cache Sources/CameraCore/*.swift Tests/ConnectionRegression.swift -o "$TEST_DIR/connection"
 "$TEST_DIR/connection"
 swiftc -parse-as-library -target x86_64-apple-macosx13.0 -module-cache-path /private/tmp/ixus65-swift-cache Sources/CameraCore/*.swift Tests/AutomaticConnectionRegression.swift -o "$TEST_DIR/automatic-connection"
