@@ -1,0 +1,58 @@
+# Control the camera from Terminal with cameractl
+
+`cameractl` comes with the macOS application. Open IXUS Camera before using camera commands. Help works with the app closed.
+
+```sh
+camera_cli="$HOME/chdk-work/IXUS Camera.app/Contents/MacOS/cameractl"
+"$camera_cli" -h
+"$camera_cli" status
+```
+
+If the app is somewhere else, change the path to the app above. To use the short command from any directory, put a link in a directory on your `PATH`. For example, if you use `~/.local/bin`:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$camera_cli" "$HOME/.local/bin/cameractl"
+export PATH="$HOME/.local/bin:$PATH"
+cameractl --help
+```
+
+The export affects the current Terminal session. Add it to your shell startup file if you want it in new sessions. If you move or rename the app, update the link to its new location. The command names and response protocol are independent of the app's display name.
+
+## Common tasks
+
+```sh
+cameractl status --json
+cameractl connect
+cameractl profile list
+cameractl profile apply "Film negatives"
+cameractl set mode P
+cameractl set iso 80
+cameractl capture
+cameractl disconnect
+```
+
+- `status` reads the app's current state without opening a separate camera session. The `camera` object is present when connected. It reports mode, battery voltage and estimated charge when available, confirmed shooting settings, supported modes and values, and Live View and sensor format capabilities.
+- `connect` attaches the camera through the app. `disconnect` releases the session and pauses automatic camera search until you connect again.
+- `profile list` returns names and IDs. `profile apply` accepts an exact name or an ID. If the camera is offline, `pendingCamera: true` means the shooting settings are queued for the next connection. Manage profile creation, updates, and deletion in the app's Settings.
+- `set` accepts `mode` (name or ID), `iso`, `wb`, `ev`, `metering`, `zoom`, `flash`, `focusrange`, and `focus` (100–10000 mm, approximate). Check `camera.modeOptions` and `camera.controlOptions` before sending values. For `focus`, the capability list reports availability rather than every valid distance. Refresh status after a mode change because available controls can change.
+- `capture` takes one photo and waits for the app's save operation. It uses the existing format, location, and card retention settings. The result contains `files` with absolute paths saved on the Mac, or an empty list for camera-only saving. If a retention check is incomplete, the result includes a `warning` and `cardRetentionConfirmed: false`. Keep this result and inspect the camera card before any retry.
+- `-h` and `--help` print help without contacting the app. Commands already return JSON, so `--json` is optional.
+
+## Contract for AI tools and scripts
+
+Call the executable directly with an argument list. Read stdout and the exit code. No model is needed to execute or parse a prepared script. Use one modifying command at a time and keep status reads limited to the decisions that need them.
+
+- Responses are single-line JSON with `protocolVersion: 1` and `ok`. Successful commands include `result`. Failures include an `error` with a stable `code` and a human-readable `message`. Branch on code and fields since messages may be localized.
+- Exit code **0** indicates success, **1** a rejected or failed app operation, **2** invalid command usage, and **3** an unavailable app, transport failure, or incompatible response.
+- Check `connection`, `busy`, `cameraMenuOpen`, and the requested capabilities before modifying the camera. `status` and `profile list` can be read during another operation. For `busy`, let the current operation finish before sending another one.
+- Use `profile list` to resolve an ID when a name is unknown. After `profile apply`, check `pendingCamera` before relying on shooting settings. `profile_incomplete` means only some settings were accepted. Read status for the actual values.
+- Only send `capture` when a shot is requested. A transport error or `capture_uncertain` can mean the shutter already fired. Inspect the app and output folder or camera card before requesting another shot. Never retry automatically.
+
+Example success response from `status` with the camera offline:
+
+```json
+{"ok":true,"protocolVersion":1,"result":{"busy":false,"cameraMenuOpen":false,"cardFormats":["jpeg"],"connection":"absent","liveView":false,"macFormats":["jpeg"],"profilePending":false,"saveDestination":"camera_and_mac"}}
+```
+
+The socket is local to macOS and restricted to the current user. There is no HTTP server or additional camera connection. Local programs running as your user can send these commands while the application is open.

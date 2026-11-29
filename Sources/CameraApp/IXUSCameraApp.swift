@@ -4,6 +4,15 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: CameraModel?
     private var terminating = false
+    private var controlListener: CameraControlListener?
+
+    @MainActor func startControl(for model: CameraModel) {
+        guard self.model == nil else { return }
+        self.model = model
+        let server = CameraControlServer(model: model)
+        do { controlListener = try CameraControlListener(handle: server.handle) }
+        catch { model.note("cameractl: " + error.localizedDescription) }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
@@ -25,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @StateObject private var model = CameraModel()
     var body: some Scene {
         WindowGroup("IXUS Camera") {
-            CameraView(model: model).onAppear { delegate.model = model; model.start() }.onDisappear { model.stopLive() }
+            CameraView(model: model).onAppear { model.start(); delegate.startControl(for: model) }.onDisappear { model.stopLive() }
         }
         .defaultSize(width: 980, height: 700)
         .commands {

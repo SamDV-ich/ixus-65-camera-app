@@ -235,15 +235,16 @@ import SwiftUI
             }
         }
     }
-    func perform(_ action: String, value: Int? = nil, quietly: Bool = false) {
-        guard !ending, !busy else { return }
+    @discardableResult
+    func perform(_ action: String, value: Int? = nil, quietly: Bool = false) -> Task<Void, Never>? {
+        guard !ending, !busy else { return nil }
         if action == "status" { manuallyDisconnected = false }
         operationRevision += 1
         var resumeLive = live
         let wasConnected = state != nil
         stopLive(); busy = true
         let resumeGeneration = generation
-        Task {
+        return Task {
             var succeeded = false
             defer { busy = false; if succeeded && resumeLive && generation == resumeGeneration { beginLive() } }
             do {
@@ -306,7 +307,7 @@ import SwiftUI
                             backlightOff: backlightOffEnabled, detailed: previewDetailed,
                             fps: previewFPS, nativeSize: previewNativeSize)
     }
-    private var currentShooting: ShootingSettings? {
+    var currentShooting: ShootingSettings? {
         ShootingSettings(state: state, manualFocus: manualFocus)
     }
     private func rememberSettings() {
@@ -368,12 +369,13 @@ import SwiftUI
         profiles.profiles.removeAll { $0.id == id }
         if profiles.lastUsed == id { profiles.lastUsed = nil }
     }
-    func applyProfile(_ id: UUID) {
+    @discardableResult
+    func applyProfile(_ id: UUID) -> Task<Void, Never>? {
         guard !busy, !ending, let profile = profiles.profiles.first(where: { $0.id == id }),
-              let shooting = profile.settings.shooting else { return }
+              let shooting = profile.settings.shooting else { return nil }
         profiles.lastUsed = id
         applyLocalSettings(profile.settings.local)
-        queueShooting(shooting, resetting: false)
+        return queueShooting(shooting, resetting: false)
     }
     func resetSettings() {
         guard !busy, !ending else { return }
@@ -384,7 +386,8 @@ import SwiftUI
         queueShooting(.defaults, resetting: true)
     }
 
-    private func queueShooting(_ requested: ShootingSettings, resetting: Bool) {
+    @discardableResult
+    private func queueShooting(_ requested: ShootingSettings, resetting: Bool) -> Task<Void, Never>? {
         startupShooting = nil
         profiles.pending = requested
         profiles.pendingReset = resetting
@@ -392,13 +395,13 @@ import SwiftUI
         if !resetting { rememberSettings() }
         guard state != nil else {
             profileNotice = "Параметры съёмки будут применены при подключении камеры."
-            return
+            return nil
         }
         operationRevision += 1
         stopLive()
         restoringSettings = true
         busy = true
-        Task {
+        return Task {
             var resumeLive = false
             defer {
                 restoringSettings = false
@@ -533,10 +536,17 @@ import SwiftUI
         } catch { return error.localizedDescription }
     }
     func openSaveFolder() { NSWorkspace.shared.open(folder) }
-    func capture() {
-        guard !ending, !busy, state != nil else { return }
+    func capture(completion: ((Result<CameraCaptureOutcome, ControlError>) -> Void)? = nil) {
+        guard !ending, !busy, state != nil, selectedMode.isPhoto else {
+            completion?(.failure(ControlError("not_ready", "The camera is not ready to take a photo.")))
+            return
+        }
         let settings = saving
-        do { try settings.validate() } catch { self.error = error.localizedDescription; return }
+        do { try settings.validate() } catch {
+            self.error = error.localizedDescription
+            completion?(.failure(ControlError("invalid_settings", error.localizedDescription)))
+            return
+        }
         self.error = nil
         let selectedFolder = folder
         let date = Date()
@@ -598,11 +608,14 @@ import SwiftUI
                 let local = savedPaths.isEmpty ? "" : "На Mac: " + savedPaths.map { $0.path }.joined(separator: ", ") + ". "
                 let card = settings.cardFormats.isEmpty ? "На карте файлы снимка не оставляются." : "На карте: " + settings.cardFormats.map { $0.uppercased() }.joined(separator: ", ")
                 note(local + (self.error == nil ? card : self.error!))
+                completion?(.success(CameraCaptureOutcome(files: savedPaths.map(\.path),
+                    cardFormats: settings.cardFormats, warning: self.error)))
             } catch {
                 let recovery = staging.map { " Загруженные файлы, если они есть: " + $0.path } ?? ""
                 let warning = shotRequested ? " Снимок мог быть сделан; перед повтором проверьте карту. Оригиналы автоматически не удалялись." : " Съёмка не запускалась."
                 self.error = error.localizedDescription + warning + recovery
                 note(self.error!)
+                completion?(.failure(ControlError(shotRequested ? "capture_uncertain" : "capture_failed", self.error!)))
             }
         }
     }
@@ -673,13 +686,14 @@ import SwiftUI
             }
         }
     }
-    func disconnect() {
-        guard !busy, !ending, state != nil else { return }
+    @discardableResult
+    func disconnect() -> Task<Void, Never>? {
+        guard !busy, !ending else { return nil }
         manuallyDisconnected = true
         operationRevision += 1
         stopLive()
         busy = true
-        Task {
+        return Task {
             defer { busy = false }
             do {
                 _ = try await service.execute("disconnect", value: nil, output: nil)

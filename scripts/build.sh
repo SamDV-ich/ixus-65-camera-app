@@ -40,8 +40,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>IXUS Camera</string>
 <key>CFBundleDisplayName</key><string>IXUS Camera</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
-<key>CFBundleVersion</key><string>14</string>
+<key>CFBundleShortVersionString</key><string>0.8.0</string>
+<key>CFBundleVersion</key><string>15</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -49,7 +49,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 swiftc -O -parse-as-library -target x86_64-apple-macosx13.0 -module-cache-path /private/tmp/ixus65-swift-cache Sources/CameraCore/*.swift Sources/CameraApp/*.swift -o "$APP/Contents/MacOS/IXUSCamera"
-for file in "$APP/Contents/Frameworks/"*.dylib "$RES/chdkptp/chdkptp"; do codesign --force --sign - "$file"; done
+swiftc -O -parse-as-library -target x86_64-apple-macosx13.0 -module-cache-path /private/tmp/ixus65-swift-cache Sources/CameraCore/CameraControlProtocol.swift Sources/CameraCLI/CameraCLI.swift -o "$APP/Contents/MacOS/cameractl"
+for file in "$APP/Contents/Frameworks/"*.dylib "$RES/chdkptp/chdkptp" "$APP/Contents/MacOS/cameractl"; do codesign --force --sign - "$file"; done
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 # Replace only a generated application after the new bundle passes verification.
