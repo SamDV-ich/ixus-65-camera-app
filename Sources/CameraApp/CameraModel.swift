@@ -123,13 +123,16 @@ import UniformTypeIdentifiers
         perform("focus", value: value)
     }
 
-    func setLiveEnabled(_ enabled: Bool) {
-        guard !busy, !ending else { return }
+    @discardableResult
+    func setLiveEnabled(_ enabled: Bool) -> Task<Void, Never>? {
+        guard !busy, !ending else { return nil }
         liveEnabled = enabled
         preferences.set(enabled, forKey: "liveEnabled")
         rememberSettings()
-        if cameraMenuActive { return }
-        if enabled { startLive() } else { stopLive() }
+        if cameraMenuActive { return nil }
+        if enabled { return startLive() }
+        stopLive()
+        return nil
     }
     func setPreviewDetailed(_ enabled: Bool) {
         previewDetailed = enabled
@@ -151,12 +154,14 @@ import UniformTypeIdentifiers
         guard fps > 0 else { return 0 }
         return UInt64(max(0, 1 / Double(fps) - elapsed) * 1_000_000_000)
     }
-    func setBacklightOffEnabled(_ enabled: Bool) {
-        guard !busy, !ending else { return }
+    @discardableResult
+    func setBacklightOffEnabled(_ enabled: Bool) -> Task<Void, Never>? {
+        guard !busy, !ending else { return nil }
         backlightOffEnabled = enabled
         preferences.set(enabled, forKey: "backlightOffEnabled")
         rememberSettings()
-        if state != nil && displaySupported { perform("display", value: enabled ? 0 : 1) }
+        if state != nil && displaySupported { return perform("display", value: enabled ? 0 : 1) }
+        return nil
     }
     init(service: (any CameraService)? = nil, preferences: UserDefaults = .standard, reconnectInterval: TimeInterval = 3) {
         self.preferences = preferences
@@ -185,26 +190,30 @@ import UniformTypeIdentifiers
         events.insert(Date().formatted(date: .omitted, time: .standard) + "  " + text, at: 0)
         events = Array(events.prefix(30))
     }
-    func setCameraMenu(_ visible: Bool) {
+    @discardableResult
+    func setCameraMenu(_ visible: Bool) -> Task<Void, Never>? {
+        guard cameraMenuActive != visible else { return nil }
         cameraMenuActive = visible
-        Task {
+        return Task {
             while busy && !ending { try? await Task.sleep(nanoseconds: 20_000_000) }
-            guard !ending, state != nil else { return }
-            perform("screen", value: cameraMenuActive ? 1 : 0)
+            guard !ending, state != nil, cameraMenuActive == visible else { return }
+            await perform("screen", value: visible ? 1 : 0)?.value
         }
     }
     func options(_ control: String) -> [Int] { state?.controls?[control] ?? [] }
-    func focusNow(lock: Bool? = nil) {
+    @discardableResult
+    func focusNow(lock: Bool? = nil, onReply: ((CameraReply) -> Void)? = nil) -> Task<Void, Never>? {
         let shouldLock = (lock ?? (state?.aflock == 1)) && options("focuslock").contains(1)
         focusDraftChanged = false
         focusEditing = false
         if let state = state { focusText = String(state.focus) }
-        perform("focusnow", value: shouldLock ? 1 : 0)
+        return perform("focusnow", value: shouldLock ? 1 : 0, onReply: onReply)
     }
-    func setFocusLocked(_ locked: Bool) {
-        if !locked { perform("autofocus") }
-        else if state?.focusState == 1 { perform("focuslock", value: 1) }
-        else { focusNow(lock: true) }
+    @discardableResult
+    func setFocusLocked(_ locked: Bool) -> Task<Void, Never>? {
+        if !locked { return perform("autofocus") }
+        if state?.focusState == 1 { return perform("focuslock", value: 1) }
+        return focusNow(lock: true)
     }
     var selectedMode: CaptureMode {
         availableModes.first { $0.id == mode } ?? CaptureMode(id: mode, name: state?.modeName ?? "AUTO")
@@ -238,7 +247,8 @@ import UniformTypeIdentifiers
         }
     }
     @discardableResult
-    func perform(_ action: String, value: Int? = nil, quietly: Bool = false) -> Task<Void, Never>? {
+    func perform(_ action: String, value: Int? = nil, quietly: Bool = false,
+                 onReply: ((CameraReply) -> Void)? = nil) -> Task<Void, Never>? {
         guard !ending, !busy else { return nil }
         if action == "status" { manuallyDisconnected = false }
         operationRevision += 1
@@ -279,6 +289,7 @@ import UniformTypeIdentifiers
                 }
                 if action == "screen" { resumeLive = value == 1 || liveEnabled }
                 succeeded = true
+                onReply?(reply)
                 if requested != nil {
                     profiles.pending = nil
                     profiles.pendingReset = nil
@@ -291,7 +302,7 @@ import UniformTypeIdentifiers
                 if action == "display" {
                     note(keepBacklightOff ? "Подсветка будет оставаться выключенной; приложение повторяет команду автоматически." : "Удержание подсветки выключенной отключено; команда включения отправлена.")
                 } else if action == "key" {
-                    note("Команда отправлена камере.")
+                    note(reply.warning ?? "Команда отправлена камере.")
                 } else if action == "focusnow", let problem = focusProblem {
                     note(problem)
                 } else if action == "focusnow" {
@@ -304,7 +315,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    private var localSettings: LocalCameraSettings {
+    var localSettings: LocalCameraSettings {
         LocalCameraSettings(saving: saving, folder: folder.path, live: liveEnabled,
                             backlightOff: backlightOffEnabled, detailed: previewDetailed,
                             fps: previewFPS, nativeSize: previewNativeSize)
@@ -347,25 +358,30 @@ import UniformTypeIdentifiers
         profiles.restoreLatest = enabled
         if enabled, currentShooting != nil { rememberSettings() }
     }
-    func saveProfile(name: String, replacing id: UUID? = nil) {
-        guard canSaveProfile, let shooting = currentShooting else { return }
+    @discardableResult
+    func saveProfile(name: String, replacing id: UUID? = nil) -> CameraSettingsProfile? {
+        guard canSaveProfile, let shooting = currentShooting else { return nil }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard !name.isEmpty else { return nil }
         guard !profiles.profiles.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
             profileNotice = "Профиль с таким именем уже есть."
-            return
+            return nil
         }
         let snapshot = CameraSettingsSnapshot(local: localSettings, shooting: shooting)
         do { try snapshot.local.saving.validate() }
-        catch { profileNotice = error.localizedDescription; return }
+        catch { profileNotice = error.localizedDescription; return nil }
+        let saved: CameraSettingsProfile
         if let id = id {
-            guard let index = profiles.profiles.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = profiles.profiles.firstIndex(where: { $0.id == id }) else { return nil }
             profiles.profiles[index].settings = snapshot
             profiles.profiles[index].name = name
+            saved = profiles.profiles[index]
         } else {
-            profiles.profiles.append(CameraSettingsProfile(name: name, settings: snapshot))
+            saved = CameraSettingsProfile(name: name, settings: snapshot)
+            profiles.profiles.append(saved)
         }
         profileNotice = nil
+        return saved
     }
     func deleteProfile(_ id: UUID) {
         profiles.profiles.removeAll { $0.id == id }
@@ -379,13 +395,14 @@ import UniformTypeIdentifiers
         applyLocalSettings(profile.settings.local)
         return queueShooting(shooting, resetting: false)
     }
-    func resetSettings() {
-        guard !busy, !ending else { return }
+    @discardableResult
+    func resetSettings() -> Task<Void, Never>? {
+        guard !busy, !ending else { return nil }
         profiles.useLastProfile = false
         profiles.restoreLatest = false
         profiles.latest = nil
         applyLocalSettings(.defaults)
-        queueShooting(.defaults, resetting: true)
+        return queueShooting(.defaults, resetting: true)
     }
 
     @discardableResult
@@ -509,10 +526,10 @@ import UniformTypeIdentifiers
     func setSensorKind(_ kind: String) {
         let old = saving.sensorKind
         let outputs = saving.macFormats
-        let card = saving.cardFormats
+        let selectedCard = saving.selectedCameraFormats
         saving.sensorMode = kind
         saving.selectedMacFormats = outputs.filter { !["raw", "dng"].contains($0) } + (kind != "none" ? [kind] : [])
-        if saving.cardPolicy == "selected" {
+        if let card = selectedCard {
             saving.selectedCameraFormats = card.filter { !["raw", "dng"].contains($0) } + (kind != "none" && card.contains(old) ? [kind] : [])
         }
     }
@@ -625,12 +642,13 @@ import UniformTypeIdentifiers
         generation += 1; live = false; liveTask?.cancel(); liveTask = nil
         if lastFrameAt != nil { previewLabel = "Live View остановлен • последний кадр" }
     }
-    func startLive() {
-        guard !ending, !busy, state != nil, liveSupported else { return }
+    @discardableResult
+    func startLive() -> Task<Void, Never>? {
+        guard !ending, !busy, state != nil, liveSupported else { return nil }
         operationRevision += 1
         stopLive(); busy = true
         let startGeneration = generation
-        Task {
+        return Task {
             do {
                 let reply = try await service.execute("live", value: nil, output: nil)
                 busy = false
@@ -645,20 +663,22 @@ import UniformTypeIdentifiers
         }
     }
     func exportLiveFrame(to output: URL, quality: CameraCommand.PreviewQuality) async throws -> [String: Any] {
-        guard !ending, !busy, !cameraMenuActive else {
-            throw ControlError("busy", "Finish the current camera operation or close the camera menu.")
+        guard !ending, !busy else {
+            throw ControlError("busy", "Finish the current camera operation.")
         }
         guard live, state?.record == true else {
             throw ControlError("preview_unavailable", "Connect the camera and start Live View in the app.")
         }
         let frameFile = FileManager.default.temporaryDirectory.appendingPathComponent("camera-preview-\(UUID().uuidString).ppm")
+        let overlayFile = frameFile.appendingPathExtension("rgba")
+        let includeMenu = cameraMenuActive
         let current = generation
         operationRevision += 1
         busy = true
         defer {
             busy = false
             try? FileManager.default.removeItem(at: frameFile)
-            try? FileManager.default.removeItem(at: frameFile.appendingPathExtension("rgba"))
+            try? FileManager.default.removeItem(at: overlayFile)
         }
 
         let reply: CameraReply
@@ -672,7 +692,7 @@ import UniformTypeIdentifiers
             throw ControlError("preview_unavailable", "Could not read a fresh Live View frame. \(error.localizedDescription)")
         }
         let receivedAt = Date()
-        guard current == generation, live, state?.record == true, reply.file == frameFile.path,
+        guard current == generation, live, state?.record == true, includeMenu == cameraMenuActive, reply.file == frameFile.path,
               let data = try? Data(contentsOf: frameFile), let image = try? Self.decodePPMImage(data) else {
             throw ControlError("preview_unavailable", "The camera did not provide a valid fresh Live View frame.")
         }
@@ -685,7 +705,15 @@ import UniformTypeIdentifiers
             throw ControlError("preview_output_failed", "Could not allocate the square-pixel Live View image.")
         }
         context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: height))
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: height)
+        context.draw(image, in: bounds)
+        if includeMenu {
+            guard reply.overlay == overlayFile.path, let data = try? Data(contentsOf: overlayFile),
+                  let overlay = try? Self.decodeOverlayImage(data) else {
+                throw ControlError("preview_unavailable", "The camera did not provide a fresh Canon screen overlay.")
+            }
+            context.draw(overlay, in: bounds)
+        }
         guard let exportImage = context.makeImage() else {
             throw ControlError("preview_output_failed", "Could not scale the Live View image to 4:3.")
         }
@@ -706,7 +734,7 @@ import UniformTypeIdentifiers
         let timestamp = ISO8601DateFormatter()
         timestamp.formatOptions.insert(.withFractionalSeconds)
         return ["path": output.path, "width": exportImage.width, "height": exportImage.height,
-                "receivedAt": timestamp.string(from: receivedAt)]
+                "receivedAt": timestamp.string(from: receivedAt), "cameraMenuIncluded": includeMenu]
     }
 
     private func beginLive() {
@@ -776,6 +804,10 @@ import UniformTypeIdentifiers
     }
     func shutdown() async { ending = true; operationRevision += 1; monitor?.cancel(); monitor = nil; stopLive(); await service.shutdown() }
     static func decodeOverlay(_ data: Data) throws -> NSImage {
+        let image = try decodeOverlayImage(data)
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+    }
+    private static func decodeOverlayImage(_ data: Data) throws -> CGImage {
         guard let first = data.firstIndex(of: 10), let second = data[data.index(after: first)...].firstIndex(of: 10),
               String(data: data[..<first], encoding: .ascii) == "RGBA",
               let dimensions = String(data: data[data.index(after: first)..<second], encoding: .ascii) else { throw CameraFailure(message: "Некорректный экран камеры") }
@@ -786,7 +818,7 @@ import UniformTypeIdentifiers
               let provider = CGDataProvider(data: payload as CFData),
               let cg = CGImage(width: numbers[0], height: numbers[1], bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: numbers[0] * 4,
                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { throw CameraFailure(message: "Некорректный экран камеры") }
-        return NSImage(cgImage: cg, size: NSSize(width: numbers[0], height: numbers[1]))
+        return cg
     }
     // CHDKPTP produces a P6 RGB image. Display it at the camera LCD's 4:3 aspect.
     static func decodePPM(_ data: Data) throws -> NSImage {

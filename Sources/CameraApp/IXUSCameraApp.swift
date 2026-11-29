@@ -53,7 +53,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 struct CameraView: View {
     @ObservedObject var model: CameraModel
-    @State private var showingCameraMenu = false
     @FocusState private var focusEditing: Bool
     var body: some View {
         VStack(spacing: 16) {
@@ -149,7 +148,7 @@ struct CameraView: View {
                     }
                     Group {
                         CameraExposureControls(model: model)
-                        Button("Все настройки камеры…") { showingCameraMenu = true }
+                        Button("Все настройки камеры…") { model.setCameraMenu(true) }
                             .disabled(!model.liveSupported)
                     }
                     Divider()
@@ -202,10 +201,8 @@ struct CameraView: View {
             }
             Text(model.message).font(.callout).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
         }.padding(22).frame(minWidth: 900, minHeight: 650)
-        .sheet(isPresented: $showingCameraMenu) {
+        .sheet(isPresented: Binding(get: { model.cameraMenuActive }, set: { _ = model.setCameraMenu($0) })) {
             NativeCameraControls(model: model)
-                .onAppear { model.setCameraMenu(true) }
-                .onDisappear { model.setCameraMenu(false) }
         }
         .alert("Камера", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("Понятно") { model.error = nil } } message: { Text(model.error ?? "") }
     }
@@ -241,8 +238,9 @@ struct NativeCameraControls: View {
     @ObservedObject var model: CameraModel
     @Environment(\.dismiss) private var dismiss
     @State private var halfPressCombination = false
-    private func key(_ title: String, _ value: Int) -> some View {
-        Button(title) { model.perform("key", value: value + (halfPressCombination ? 100 : 0)) }.disabled(model.busy || model.state == nil)
+    private func key(_ title: String, _ button: CameraCommand.MenuKey) -> some View {
+        Button(title) { model.perform("key", value: button.buttonCode(half: halfPressCombination)) }
+            .disabled(model.busy || model.state == nil)
     }
     var body: some View {
         VStack(spacing: 16) {
@@ -257,13 +255,13 @@ struct NativeCameraControls: View {
                 if let image = model.preview { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
             }.frame(width: 640, height: 480)
             HStack(spacing: 24) {
-                VStack { key("MENU", 0); key("FUNC", 1); key("DISP.", 6) }
+                VStack { key("MENU", .menu); key("FUNC", .funcKey); key("DISP.", .disp) }
                 VStack {
-                    key("↑", 2).accessibilityLabel("Вверх")
-                    HStack { key("←", 4).accessibilityLabel("Влево"); key("SET", 9); key("→", 5).accessibilityLabel("Вправо") }
-                    key("↓", 3).accessibilityLabel("Вниз")
+                    key("↑", .up).accessibilityLabel("Вверх")
+                    HStack { key("←", .left).accessibilityLabel("Влево"); key("SET", .set); key("→", .right).accessibilityLabel("Вправо") }
+                    key("↓", .down).accessibilityLabel("Вниз")
                 }
-                VStack { key("Зум +", 7); key("Зум −", 8) }
+                VStack { key("Зум +", .zoomIn); key("Зум −", .zoomOut) }
             }
             HStack {
                 Toggle("Кнопки с полунажатием", isOn: $halfPressCombination).disabled(model.busy)
@@ -282,7 +280,7 @@ struct PreviewSettingsView: View {
             Text("Предпросмотр и экран").font(.title2.bold())
             HStack {
                 Toggle("Live View", isOn: Binding(
-                    get: { model.liveEnabled }, set: { model.setLiveEnabled($0) }
+                    get: { model.liveEnabled }, set: { _ = model.setLiveEnabled($0) }
                 ))
                 Spacer()
                 HelpButton(title: "Live View", explanation: "Автоматически показывает изображение с камеры после подключения, если CHDK поддерживает Live View. Камера переводится в режим съёмки.\n\nНастройка применяется сразу и сохраняется для следующего запуска. При отключении остаётся последний кадр или снимок.")
@@ -304,7 +302,7 @@ struct PreviewSettingsView: View {
             Divider()
             HStack {
                 Toggle("Держать подсветку выключенной", isOn: Binding(
-                    get: { model.backlightOffEnabled }, set: { model.setBacklightOffEnabled($0) }
+                    get: { model.backlightOffEnabled }, set: { _ = model.setBacklightOffEnabled($0) }
                 ))
                 Spacer()
                 HelpButton(title: "Подсветка экрана камеры", explanation: "Приложение выключает подсветку после подключения и повторяет команду примерно раз в секунду и после настроек. При смене режима подсветка может кратко загореться; во время длительной операции выключение откладывается.\n\nПри снятии флажка или выходе из приложения подсветка включается обратно. Настройка сохраняется для следующего запуска. Флажок показывает выбранное поведение, а не измеренный статус экрана.")

@@ -4,6 +4,26 @@ import Foundation
 enum CameraCommand {
     case status, connect, disconnect, profiles, profile(String), capture, setting(String, String)
     case preview(output: String, quality: PreviewQuality)
+    case record, autofocus, menu(Bool), key(MenuKey, half: Bool)
+    case preferences, preference(Preference, String), reset
+    case profileShow(String), profileSave(String), profileUpdate(String), profileDelete(String)
+
+    enum Preference: String, CaseIterable {
+        case liveView = "live-view", backlightOff = "backlight-off"
+        case previewQuality = "preview-quality", previewFPS = "preview-fps", previewSize = "preview-size"
+        case destination, folder, sensor, macFormats = "mac-formats"
+        case cardRetention = "card-retention", cardFormats = "card-formats"
+        case jpegQuality = "jpeg-quality", jpegSize = "jpeg-size"
+        case naming, template, counter, grouping
+        case useLastProfile = "use-last-profile", restoreLatest = "restore-latest"
+    }
+
+    enum MenuKey: String, CaseIterable {
+        case menu, funcKey = "func", up, down, left, right, disp, zoomIn = "zoom-in", zoomOut = "zoom-out", set
+
+        // These values follow the bridge's Canon button table.
+        func buttonCode(half: Bool) -> Int { Self.allCases.firstIndex(of: self)! + (half ? 100 : 0) }
+    }
 
     enum PreviewQuality: String {
         case light, full
@@ -17,16 +37,36 @@ enum CameraCommand {
       status                      Show the app's current camera and settings state
       connect                     Connect to the camera
       disconnect                  Release the camera and pause automatic reconnect
+      record                      Enter shooting mode
+      autofocus                   Focus without taking a photo
       profile list                List profile names and IDs
+      profile show <name|id>       Read a saved profile
+      profile save <name>          Save the current settings as a new profile
+      profile update <name|id>     Replace a profile's settings with the current settings
       profile apply <name|id>      Apply a profile, or queue its camera settings
+      profile delete <name|id>     Delete a saved profile
       set <setting> <value>       Set a supported shooting parameter
+      settings show               Read app settings, including saving and Live View
+      settings set <key> <value>  Change an app setting
+      settings reset              Restore defaults and keep saved profiles
+      menu open|close             Open or close the Canon controls
+      menu key <button> [--half]  Send a Canon button, optionally with half-press
       preview --output <absolute-path> [--quality light|full]
                                   Save one freshly read Live View frame as JPEG
       capture                     Take one photo and wait for saving to finish
       -h, --help                  Show this help
 
-    Set accepts mode (name or ID), iso, wb, ev, metering, zoom, flash,
-    focusrange, and focus (distance in mm). Use status to discover valid values.
+    Shooting settings: mode (name or ID), iso, wb, ev, metering, zoom, flash,
+    focusrange, focuslock (on|off), and focus (mm). Use status for valid values.
+    App settings: live-view, backlight-off (on|off), preview-quality (light|full),
+    preview-fps (0|5|10|15), preview-size (fit|native), destination
+    (camera_and_mac|camera|mac), folder (absolute path), sensor (none|raw|dng),
+    mac-formats and card-formats (comma-separated), card-retention (all|selected),
+    jpeg-quality (camera|superfine|fine|normal), jpeg-size (camera|l|m1|m2|s|w),
+    naming (datetime|original|custom), template, counter, grouping (none|day|month),
+    use-last-profile and restore-latest (on|off).
+    Canon buttons: menu, func, up, down, left, right, disp, zoom-in, zoom-out, set.
+    Use preview while the Canon controls are open to read the screen and menu.
     Preview requires active Live View and does not fire the shutter.
     Full (default) keeps every decoded column. Light keeps every other column.
     Both export square-pixel 4:3 JPEGs by scaling vertically without adding detail.
@@ -41,12 +81,39 @@ enum CameraCommand {
         case "status" where args.count == 1: self = .status
         case "connect" where args.count == 1: self = .connect
         case "disconnect" where args.count == 1: self = .disconnect
+        case "record" where args.count == 1: self = .record
+        case "autofocus" where args.count == 1: self = .autofocus
         case "profile" where args == ["profile", "list"]: self = .profiles
-        case "profile" where args.count == 3 && args[1] == "apply" && !args[2].isEmpty:
-            self = .profile(args[2])
+        case "profile" where args.count == 3 && !args[2].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            switch args[1] {
+            case "apply": self = .profile(args[2])
+            case "show": self = .profileShow(args[2])
+            case "save": self = .profileSave(args[2])
+            case "update": self = .profileUpdate(args[2])
+            case "delete": self = .profileDelete(args[2])
+            default: throw ControlError("usage", "Invalid profile command. Run cameractl -h.")
+            }
+        case "settings" where args == ["settings", "show"]: self = .preferences
+        case "settings" where args == ["settings", "reset"]: self = .reset
+        case "settings" where args.count == 4 && args[1] == "set":
+            guard let key = Preference(rawValue: args[2]) else {
+                throw ControlError("usage", "Unknown app setting. Run cameractl -h.")
+            }
+            self = .preference(key, args[3])
+        case "menu" where args == ["menu", "open"] || args == ["menu", "close"]:
+            self = .menu(args[1] == "open")
+        case "menu" where (args.count == 3 || (args.count == 4 && args[3] == "--half")) && args[1] == "key":
+            guard let button = MenuKey(rawValue: args[2]) else {
+                throw ControlError("usage", "Unknown Canon button. Run cameractl -h.")
+            }
+            self = .key(button, half: args.count == 4)
         case "set" where args.count == 3 &&
-            ["mode", "iso", "wb", "ev", "metering", "zoom", "flash", "focusrange", "focus"].contains(args[1]):
+            ["mode", "iso", "wb", "ev", "metering", "zoom", "flash", "focusrange", "focus", "focuslock"].contains(args[1]):
             self = .setting(args[1], args[2])
+        case "set" where args.count == 3 && args[1] == "quality":
+            self = .preference(.jpegQuality, args[2])
+        case "set" where args.count == 3 && args[1] == "resolution":
+            self = .preference(.jpegSize, args[2])
         case "preview":
             var output: String?
             var quality: PreviewQuality?
