@@ -18,9 +18,10 @@ actor ControlTestCamera: CameraService {
         if action == "frame", let output = output {
             frameReads += 1
             if value == 1 && omitFullFrame { return CameraReply() }
-            let width = value == 1 ? 8 : 4
-            let header = Data("P6\n\(width) 3\n255\n".utf8)
-            try (header + Data(repeating: 100, count: width * 3 * 3)).write(to: output)
+            let width = value == 1 ? 720 : 360
+            let height = 240
+            let header = Data("P6\n\(width) \(height)\n255\n".utf8)
+            try (header + Data(repeating: 100, count: width * height * 3)).write(to: output)
             return CameraReply(file: output.path)
         }
         if action == "take" {
@@ -81,7 +82,7 @@ actor ControlTestCamera: CameraService {
         let initialReads = await camera.frameCount()
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions.insert(.withFractionalSeconds)
-        for (quality, width) in [("full", 8), ("light", 4)] {
+        for (quality, width, height) in [("full", 720, 540), ("light", 360, 270)] {
             let requestedAt = Date().addingTimeInterval(-0.001)
             let reply = try await request("preview", "--output", previewURL.path, "--quality", quality)
             let preview = reply["result"] as? [String: Any]
@@ -89,8 +90,8 @@ actor ControlTestCamera: CameraService {
             let source = CGImageSourceCreateWithURL(previewURL as CFURL, nil)
             let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
             try require(reply["ok"] as? Bool == true && preview?["path"] as? String == previewURL.path &&
-                        preview?["width"] as? Int == width && preview?["height"] as? Int == 3 &&
-                        image?.width == width && image?.height == 3 && timestamp.map { $0 >= requestedAt && $0 <= Date() } == true,
+                        preview?["width"] as? Int == width && preview?["height"] as? Int == height &&
+                        image?.width == width && image?.height == height && timestamp.map { $0 >= requestedAt && $0 <= Date() } == true,
                         "Preview result, JPEG dimensions or receive time were invalid for \(quality).")
         }
         let previewReadCount = await camera.frameCount()

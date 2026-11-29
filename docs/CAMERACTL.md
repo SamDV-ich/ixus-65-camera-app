@@ -54,14 +54,14 @@ Call the executable directly with an argument list. Read stdout and the exit cod
 
 ## Preview quality and result
 
-`--quality full` (default) keeps all decoded viewport samples for detail checks. `--quality light` keeps every other horizontal sample to produce a smaller JPEG for repeated framing checks. Both use the same camera viewport transfer and JPEG compression (0.9). `light` can reduce file size and processing work on the Mac. The USB transfer is the same size. The app's saved preview settings, shooting settings, and photo saving preferences are unaffected.
+`--quality full` (default) keeps every decoded column for detail checks. `--quality light` keeps every other column to produce a smaller JPEG for repeated framing checks. Both use the same camera viewport transfer and JPEG compression (0.9). `light` can reduce file size and processing work on the Mac. The app's saved preview settings, shooting settings, and photo saving preferences are unaffected.
 
-The JPEG dimensions are the actual exported sample grid. Full-width samples on the IXUS 65 are non-square, so the full JPEG looks wider in viewers that use square pixels. Use `light` for framing or display the full image at 4:3. `receivedAt` is the Mac's UTC time when the frame arrived, with fractional seconds. Each successful request reads the camera again. A stationary view can still look identical.
+Both modes export a square-pixel JPEG at the same 4:3 aspect ratio used in the app. The exporter preserves the decoded width and derives the height from that width, rounded to the nearest pixel. Vertical interpolation restores the display proportions without adding captured detail. For example, a 720×240 viewport exports as 720×540 in `full` and 360×270 in `light`. The response reports the exported JPEG dimensions. `receivedAt` is the Mac's UTC time when the frame arrived, with fractional seconds. Each successful request reads the camera again. A stationary view can still look identical.
 
 Example response (dimensions are illustrative):
 
 ```json
-{"ok":true,"protocolVersion":1,"result":{"path":"/tmp/film-preview.jpg","width":720,"height":270,"receivedAt":"2026-11-29T12:30:15.123Z"}}
+{"ok":true,"protocolVersion":1,"result":{"path":"/tmp/film-preview.jpg","width":720,"height":540,"receivedAt":"2026-11-29T12:30:15.123Z"}}
 ```
 
 Example success response from `status` with the camera offline:

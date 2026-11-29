@@ -677,11 +677,24 @@ import UniformTypeIdentifiers
             throw ControlError("preview_unavailable", "The camera did not provide a valid fresh Live View frame.")
         }
 
+        // Match the app's 4:3 display aspect while preserving every decoded column.
+        let height = (image.width * 3 + 2) / 4
+        guard let context = CGContext(data: nil, width: image.width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw ControlError("preview_output_failed", "Could not allocate the square-pixel Live View image.")
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: height))
+        guard let exportImage = context.makeImage() else {
+            throw ControlError("preview_output_failed", "Could not scale the Live View image to 4:3.")
+        }
+
         let jpeg = NSMutableData()
         guard let encoder = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw ControlError("preview_output_failed", "Could not create a JPEG encoder.")
         }
-        CGImageDestinationAddImage(encoder, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        CGImageDestinationAddImage(encoder, exportImage, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
         guard CGImageDestinationFinalize(encoder) else {
             throw ControlError("preview_output_failed", "Could not encode the Live View frame as JPEG.")
         }
@@ -692,7 +705,7 @@ import UniformTypeIdentifiers
         }
         let timestamp = ISO8601DateFormatter()
         timestamp.formatOptions.insert(.withFractionalSeconds)
-        return ["path": output.path, "width": image.width, "height": image.height,
+        return ["path": output.path, "width": exportImage.width, "height": exportImage.height,
                 "receivedAt": timestamp.string(from: receivedAt)]
     }
 

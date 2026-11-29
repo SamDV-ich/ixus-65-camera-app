@@ -28,8 +28,9 @@ enum CameraCommand {
     Set accepts mode (name or ID), iso, wb, ev, metering, zoom, flash,
     focusrange, and focus (distance in mm). Use status to discover valid values.
     Preview requires active Live View and does not fire the shutter.
-    Full (default) keeps every decoded viewport sample. Light keeps every other
-    horizontal sample. Both use the same JPEG compression and USB viewport read.
+    Full (default) keeps every decoded column. Light keeps every other column.
+    Both export square-pixel 4:3 JPEGs by scaling vertically without adding detail.
+    JPEG compression and the USB viewport read are the same in both modes.
     Commands return JSON. The camera application must be running.
     """
 
