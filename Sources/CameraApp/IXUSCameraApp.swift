@@ -88,14 +88,14 @@ struct CameraView: View {
             HStack(alignment: .top, spacing: 20) {
                 VStack(spacing: 10) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.92))
+                        RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.30))
                         if let image = model.preview {
                             PreviewImage(image: image, nativeSize: model.previewIsLive && model.previewNativeSize).padding(8)
                         } else {
                             VStack(spacing: 12) {
                                 Image(systemName: "camera.viewfinder").font(.system(size: 46))
                                 Text("Здесь появится снимок или Live View")
-                            }.foregroundColor(.white.opacity(0.6))
+                            }.foregroundColor(.white.opacity(0.82))
                         }
                     }.frame(minWidth: 420, minHeight: 360)
                     HStack {
@@ -321,13 +321,20 @@ struct PreviewImage: View {
         if nativeSize {
             GeometryReader { geometry in
                 ScrollView([.horizontal, .vertical]) {
-                    Image(nsImage: image).resizable()
-                        .frame(width: image.size.width, height: image.size.height)
+                    framed(Image(nsImage: image).resizable()
+                        .frame(width: image.size.width, height: image.size.height))
                         .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
                 }
             }
         } else {
-            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+            framed(Image(nsImage: image).resizable().aspectRatio(contentMode: .fit))
+        }
+    }
+
+    private func framed<Content: View>(_ content: Content) -> some View {
+        content.overlay {
+            Rectangle().strokeBorder(Color(white: 0.82), lineWidth: 1)
+                .allowsHitTesting(false)
         }
     }
 }
